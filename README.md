@@ -4,7 +4,7 @@ Package sender provides a common interface for creating new `aaronland/gomail/v2
 
 ## Documentation
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/aaronland/gomail-sender.svg)](https://pkg.go.dev/github.com/aaronland/gomail-sender)
+[![Go Reference](https://pkg.go.dev/badge/github.com/aaronland/gomail-sender.svg)](https://pkg.go.dev/github.com/aaronland/gomail-sender/v2)
 
 ## Example
 
