@@ -6,3 +6,6 @@ CWD=$(shell pwd)
 vuln:
 	govulncheck -show verbose ./...
 
+
+cli:
+	go build -mod $(GOMOD) -ldflags="$(LDFLAGS)" -o bin/send cmd/send/main.go
