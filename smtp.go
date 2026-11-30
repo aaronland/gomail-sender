@@ -12,11 +12,7 @@ import (
 func init() {
 
 	ctx := context.Background()
-	err := RegisterSender(ctx, "smtp", NewSMTPSender)
-
-	if err != nil {
-		panic(err)
-	}
+	MustRegisterSender(ctx, "smtp", NewSMTPSender)
 }
 
 // NewSMTPSender returns a new `gomail.Sender` instance for delivery mail to a SMTP endpoint.

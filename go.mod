@@ -1,9 +1,9 @@
-module github.com/aaronland/gomail-sender
+module github.com/aaronland/gomail-sender/v2
 
-go 1.18
+go 1.22
 
 require (
-	github.com/aaronland/go-roster v1.0.0
+	github.com/aaronland/go-roster/v2 v2.0.0
 	github.com/aaronland/gomail/v2 v2.0.8
 )
 

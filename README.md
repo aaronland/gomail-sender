@@ -11,13 +11,15 @@ Package sender provides a common interface for creating new `aaronland/gomail/v2
 ```
 import (
 	"context"
-	"github.com/aaronland/gomail/v2"		
+	
+	"github.com/aaronland/gomail/v2"
+	"github.com/aaronland/gomail-sender/v2"			
 )
 
 func main(){
 
 	ctx := context.Background()
-	s, _ := NewSender(ctx, "stdout://")
+	s, _ := sender.NewSender(ctx, "stdout://")
 
 	msg := gomail.NewMessage()
 	msg.SetBody("text/plain", "Hello world.")

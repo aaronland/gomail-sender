@@ -10,11 +10,7 @@ import (
 func init() {
 
 	ctx := context.Background()
-	err := RegisterSender(ctx, "null", NewNullSender)
-
-	if err != nil {
-		panic(err)
-	}
+	MustRegisterSender(ctx, "null", NewNullSender)
 }
 
 // NullSender implements the `gomail.Sender` inferface for delivery messages to nowhere.
