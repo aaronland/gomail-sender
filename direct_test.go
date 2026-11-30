@@ -24,14 +24,16 @@ import (
 )
 
 type fakeServer struct {
-	listener net.Listener
-	pool     *x509.CertPool
-	starttls bool
-	reject   string // reply to RCPT, if set
-	data     chan []byte
+	listener  net.Listener
+	pool      *x509.CertPool
+	starttls  bool
+	reject    string // reply to RCPT, if set
+	rcptReply func(string) string
+	dropQuit  bool
+	data      chan []byte
 }
 
-func newFakeServer(t *testing.T, starttls bool, reject string) *fakeServer {
+func newFakeServer(t *testing.T, starttls bool, reject string, configure ...func(*fakeServer)) *fakeServer {
 
 	t.Helper()
 
@@ -69,7 +71,10 @@ func newFakeServer(t *testing.T, starttls bool, reject string) *fakeServer {
 		t.Fatal(err)
 	}
 
-	s := &fakeServer{listener: l, pool: pool, starttls: starttls, reject: reject, data: make(chan []byte, 1)}
+	s := &fakeServer{listener: l, pool: pool, starttls: starttls, reject: reject, data: make(chan []byte, 4)}
+	for _, configureServer := range configure {
+		configureServer(s)
+	}
 
 	t.Cleanup(func() { l.Close() })
 
@@ -130,18 +135,23 @@ func (s *fakeServer) serve(conn net.Conn, cfg *tls.Config) {
 		case strings.HasPrefix(cmd, "MAIL"):
 			w("250 ok")
 		case strings.HasPrefix(cmd, "RCPT"):
-			if s.reject != "" {
-				w(s.reject)
-				continue
+			reply := s.reject
+			if s.rcptReply != nil {
+				reply = s.rcptReply(line)
 			}
-			w("250 ok")
+			if reply == "" {
+				reply = "250 ok"
+			}
+			w(reply)
 		case cmd == "DATA":
 			w("354 go")
 			b, _ := r.ReadDotBytes()
 			s.data <- b
 			w("250 queued")
 		case cmd == "QUIT":
-			w("221 bye")
+			if !s.dropQuit {
+				w("221 bye")
+			}
 			return
 		default:
 			w("250 ok")
@@ -247,6 +257,64 @@ func TestPermanentFailureIsNotRetried(t *testing.T) {
 
 	if err == nil || !errors.As(err, &perm) {
 		t.Fatalf("expected permanent error, got %v", err)
+	}
+}
+
+func TestSendIgnoresQuitFailureAfterAcceptance(t *testing.T) {
+	srv := newFakeServer(t, true, "", func(s *fakeServer) {
+		s.dropQuit = true
+	})
+	s, _ := newTestSender(t, srv)
+	if err := s.Send("auth@example.com", []string{"user@example.net"}, msgWriter(testMessage)); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(srv.data); got != 1 {
+		t.Fatalf("DATA transactions = %d; want 1", got)
+	}
+}
+
+func TestSendHandlesIndividualRecipientFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		reply       string
+		wantRetries int
+	}{
+		{"permanent", "550 no such user", 0},
+		{"temporary", "450 mailbox unavailable", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commands := make(chan string, 8)
+			srv := newFakeServer(t, true, "", func(s *fakeServer) {
+				s.rcptReply = func(line string) string {
+					commands <- line
+					if strings.Contains(line, "blocked@example.net") {
+						return tc.reply
+					}
+					return ""
+				}
+			})
+			s, _ := newTestSender(t, srv)
+			err := s.Send("auth@example.com", []string{"blocked@example.net", "user@example.net"}, msgWriter(testMessage))
+			if err == nil || !strings.Contains(err.Error(), "blocked@example.net") || !strings.Contains(err.Error(), tc.reply[:3]) {
+				t.Fatalf("expected failure for blocked recipient, got %v", err)
+			}
+			if got := len(srv.data); got != 1 {
+				t.Fatalf("DATA transactions = %d; want 1", got)
+			}
+			var blocked, accepted int
+			for len(commands) > 0 {
+				cmd := <-commands
+				switch {
+				case strings.Contains(cmd, "blocked@example.net"):
+					blocked++
+				case strings.Contains(cmd, "user@example.net"):
+					accepted++
+				}
+			}
+			if blocked != 1+tc.wantRetries || accepted != 1 {
+				t.Fatalf("RCPT attempts: blocked = %d, accepted = %d", blocked, accepted)
+			}
+		})
 	}
 }
 

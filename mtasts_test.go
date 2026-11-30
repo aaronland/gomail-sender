@@ -86,6 +86,36 @@ func TestResolverCachesAndKeepsPolicyWithoutTXT(t *testing.T) {
 	}
 }
 
+func TestResolverValidatesTXT(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		records []string
+		want    string
+	}{
+		{"single candidate", []string{"unrelated=value", "v=STSv1; ext=ok; id=New2;"}, "New2"},
+		{"two candidates", []string{"v=STSv1; id=2", "v=STSv1; id=3"}, "1"},
+		{"malformed second candidate", []string{"v=STSv1; id=2", "v=STSv1; id=?"}, "1"},
+		{"version not first", []string{"id=2; v=STSv1;"}, "1"},
+		{"duplicate ID", []string{"v=STSv1; id=2; id=3"}, "1"},
+		{"invalid ID", []string{"v=STSv1; id=invalid-id"}, "1"},
+		{"invalid extension", []string{"v=STSv1; id=2; ext=bad value"}, "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var fetches int
+			r := newTestResolver("1", enforcePolicy, &fetches)
+			r.policy("example.net")
+			r.lookupTXT = func(string) ([]string, error) { return tc.records, nil }
+			policy := r.policy("example.net")
+			if !policy.enforce() || policy.ID != tc.want {
+				t.Fatalf("expected enforce policy %q, got %+v", tc.want, policy)
+			}
+			if tc.want == "1" && fetches != 1 {
+				t.Fatalf("invalid discovery triggered a fetch: %d total fetches", fetches)
+			}
+		})
+	}
+}
+
 func TestResolverFetchFailureKeepsCache(t *testing.T) {
 
 	var fetches int

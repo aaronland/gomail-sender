@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"net/mail"
 	"strings"
 	"time"
 )
@@ -37,8 +38,8 @@ func dkimSign(msg []byte, domain string, selector string, key *rsa.PrivateKey, n
 
 	headers := parseHeaders(string(head))
 
-	if !hasHeader(headers, "from") {
-		return nil, fmt.Errorf("Message has no From header")
+	if err := validateFrom(headers, domain); err != nil {
+		return nil, err
 	}
 
 	bodyHash := sha256.Sum256(relaxedBody(body))
@@ -97,15 +98,33 @@ func dkimSign(msg []byte, domain string, selector string, key *rsa.PrivateKey, n
 	return out.Bytes(), nil
 }
 
-func hasHeader(headers []header, name string) bool {
-
+func validateFrom(headers []header, domain string) error {
+	var from *mail.Address
 	for _, h := range headers {
-		if strings.EqualFold(h.name, name) {
-			return true
+		if !strings.EqualFold(h.name, "From") {
+			continue
+		}
+		if from != nil {
+			return fmt.Errorf("message has multiple From headers")
+		}
+		_, value, ok := strings.Cut(h.raw, ":")
+		if !ok {
+			return fmt.Errorf("malformed From header")
+		}
+		var err error
+		from, err = mail.ParseAddress(strings.ReplaceAll(value, "\r\n", ""))
+		if err != nil {
+			return fmt.Errorf("invalid From header: %w", err)
 		}
 	}
-
-	return false
+	if from == nil {
+		return fmt.Errorf("message has no From header")
+	}
+	at := strings.LastIndexByte(from.Address, '@')
+	if at < 0 || !strings.EqualFold(from.Address[at+1:], domain) {
+		return fmt.Errorf("From header address must be in the DKIM domain (%s) for DMARC alignment", domain)
+	}
+	return nil
 }
 
 func normalizeCRLF(b []byte) []byte {
@@ -157,7 +176,21 @@ func relaxedBody(body []byte) []byte {
 	lines := strings.Split(string(body), "\r\n")
 
 	for i, line := range lines {
-		lines[i] = strings.Join(strings.FieldsFunc(line, isWSP), " ")
+		var canonical strings.Builder
+		space := false
+		for j := 0; j < len(line); j++ {
+			b := line[j]
+			if b == ' ' || b == '\t' {
+				space = true
+				continue
+			}
+			if space {
+				canonical.WriteByte(' ')
+				space = false
+			}
+			canonical.WriteByte(b)
+		}
+		lines[i] = canonical.String()
 	}
 
 	for len(lines) > 0 && lines[len(lines)-1] == "" {

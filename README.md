@@ -55,10 +55,10 @@ sending domain, SMTP hostname, and public egress IP. Use the SMTP hostname as
 | `_dmarc.example.com` | `TXT` (DMARC) | `v=DMARC1; p=none` is a starting point for a new policy. Keep any existing policy; consider adding `rua` with a monitored reporting mailbox and tightening the policy after verifying all legitimate senders. |
 
 Use a real address such as `notifications@example.com` for both the SMTP envelope
-sender and the visible `From` header. The configured envelope sender must be in
-the exact `dkim-domain`, and the visible `From` domain should match it for DMARC
-alignment. Use an existing inbound mail service for replies and bounces. You do
-not need to point your domain's MX at the outbound host.
+sender and the visible `From` header. The sender requires both the configured
+envelope address and the single visible `From` address to be in the exact
+`dkim-domain` for DMARC alignment. Use an existing inbound mail service for
+replies and bounces. You do not need to point your domain's MX at the outbound host.
 
 ### 2. Generate an RSA signing key and publish its public key
 
@@ -104,9 +104,7 @@ sender instance.
 Before relying on delivery, check public DNS (for example, `dig -x 203.0.113.10`
 and `dig TXT mail2026._domainkey.example.com`). Inspect the received message's
 `Authentication-Results` for SPF, DKIM, and DMARC passes; SMTP acceptance is not
-proof of inbox placement. The current signer can produce an invalid DKIM body
-hash when the serialized message body contains leading spaces or tabs on a line,
-so check representative messages as well as a simple test.
+proof of inbox placement. Check representative messages as well as a simple test.
 
 ### TLS certificates and MTA-STS
 
@@ -146,11 +144,10 @@ so check representative messages as well as a simple test.
 
 The direct sender tries MX hosts by preference and can make one short retry pass;
 it has no durable queue. An error can mean some recipient domains already
-accepted the message, so do not blindly resend to the entire recipient list. In
-particular, losing the connection during SMTP `QUIT` can cause a retry even
-though the server already accepted the message. Multiple recipients at one
-recipient domain share a single SMTP transaction; a rejected recipient can
-prevent delivery to the others in that transaction.
+accepted the message, so do not blindly resend to the entire recipient list.
+When an MX rejects individual recipients, the sender still submits the message
+for recipients the MX accepted. It retries only recipients with temporary
+failures and reports any remaining failures by recipient.
 
 ## See also
 

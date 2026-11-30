@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -226,26 +227,51 @@ func (r *stsResolver) txtID(domain string) string {
 		return ""
 	}
 
-	for _, rec := range records {
+	var candidate string
+	for _, record := range records {
+		version, _, hasFields := strings.Cut(record, ";")
+		if !hasFields || strings.TrimRight(version, " \t") != "v=STSv1" {
+			continue
+		}
+		if candidate != "" {
+			return ""
+		}
+		candidate = record
+	}
+	return parseSTSTXT(candidate)
+}
 
-		var v, id string
+var stsIDPattern = regexp.MustCompile(`^[A-Za-z0-9]{1,32}$`)
+var stsExtensionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}=[\x21-\x3a\x3c\x3e-\x7e]+$`)
 
-		for _, part := range strings.Split(rec, ";") {
-			k, val, _ := strings.Cut(strings.TrimSpace(part), "=")
-			switch strings.TrimSpace(k) {
-			case "v":
-				v = strings.TrimSpace(val)
-			case "id":
-				id = strings.TrimSpace(val)
+func parseSTSTXT(record string) string {
+	parts := strings.Split(record, ";")
+	var id string
+	for i, part := range parts[1:] {
+		field := strings.TrimLeft(part, " \t")
+		if i == len(parts)-2 {
+			if field == "" {
+				break // Optional trailing delimiter.
+			}
+		} else {
+			field = strings.TrimRight(field, " \t")
+		}
+		key, value, _ := strings.Cut(field, "=")
+		switch key {
+		case "id":
+			if id != "" || !stsIDPattern.MatchString(value) {
+				return ""
+			}
+			id = value
+		case "v":
+			return ""
+		default:
+			if !stsExtensionPattern.MatchString(field) {
+				return ""
 			}
 		}
-
-		if v == "STSv1" && id != "" {
-			return id
-		}
 	}
-
-	return ""
+	return id
 }
 
 func (r *stsResolver) path(domain string) string {

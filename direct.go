@@ -222,6 +222,7 @@ func (s *DirectSender) Send(from string, to []string, msg io.WriterTo) error {
 	}
 
 	by_domain := make(map[string][]string)
+	seen := make(map[string]bool)
 
 	for _, r := range to {
 
@@ -233,6 +234,11 @@ func (s *DirectSender) Send(from string, to []string, msg io.WriterTo) error {
 
 		i := strings.LastIndex(ra.Address, "@")
 		d := strings.ToLower(ra.Address[i+1:])
+		recipient := ra.Address[:i+1] + d
+		if seen[recipient] {
+			continue
+		}
+		seen[recipient] = true
 
 		by_domain[d] = append(by_domain[d], ra.Address)
 	}
@@ -251,8 +257,8 @@ func (s *DirectSender) Send(from string, to []string, msg io.WriterTo) error {
 	return errors.Join(errs...)
 }
 
-// deliverDomain tries each MX host in preference order and, if every attempt failed
-// temporarily, retries the whole list once after a short delay.
+// deliverDomain tries MX hosts in preference order and makes one retry pass
+// for recipients whose delivery failed temporarily.
 func (s *DirectSender) deliverDomain(domain string, from string, rcpts []string, data []byte) error {
 
 	hosts, err := s.lookupMX(domain)
@@ -283,41 +289,62 @@ func (s *DirectSender) deliverDomain(domain string, from string, rcpts []string,
 		}
 	}
 
-	var last error
+	if len(hosts) == 0 {
+		return fmt.Errorf("no MX hosts for %s", domain)
+	}
 
-	for attempt := 0; attempt < 2; attempt++ {
+	pending := append([]string(nil), rcpts...)
+	var failures []error
+	last := make(map[string]error)
 
+	for attempt := 0; attempt < 2 && len(pending) > 0; attempt++ {
 		if attempt > 0 {
 			time.Sleep(s.retryDelay)
 		}
 
 		for _, host := range hosts {
+			rejected, err := s.deliverHost(host, from, pending, data)
+			next := pending[:0]
 
-			err := s.deliverHost(host, from, rcpts, data)
-
-			if err == nil {
-				return nil
+			for _, recipient := range pending {
+				failure := rejected[recipient]
+				if failure == nil {
+					failure = err
+				}
+				if failure == nil {
+					continue
+				}
+				failure = fmt.Errorf("%s via %s: %w", recipient, host, failure)
+				var perm *permanentError
+				if errors.As(failure, &perm) {
+					failures = append(failures, failure)
+				} else {
+					last[recipient] = failure
+					next = append(next, recipient)
+				}
 			}
 
-			var perm *permanentError
-
-			if errors.As(err, &perm) {
-				return err
+			pending = next
+			if len(pending) == 0 {
+				break
 			}
-
-			last = err
 		}
 	}
 
-	return last
+	for _, recipient := range pending {
+		failures = append(failures, last[recipient])
+	}
+	return errors.Join(failures...)
 }
 
-func (s *DirectSender) deliverHost(host string, from string, rcpts []string, data []byte) error {
+// deliverHost returns recipient-specific RCPT failures separately from the
+// transaction result, which applies to every other recipient in rcpts.
+func (s *DirectSender) deliverHost(host string, from string, rcpts []string, data []byte) (map[string]error, error) {
 
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, s.port), 15*time.Second)
 
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	defer conn.Close()
@@ -327,51 +354,67 @@ func (s *DirectSender) deliverHost(host string, from string, rcpts []string, dat
 	c, err := smtp.NewClient(conn, host)
 
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	defer c.Close()
 
 	if err := c.Hello(s.helo); err != nil {
-		return classify(err)
+		return nil, classify(err)
 	}
 
 	if ok, _ := c.Extension("STARTTLS"); !ok {
-		return fmt.Errorf("%s does not offer STARTTLS", host)
+		return nil, fmt.Errorf("%s does not offer STARTTLS", host)
 	}
 
 	err = c.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: s.rootCAs})
 
 	if err != nil {
-		return fmt.Errorf("TLS to %s failed, %w", host, err)
+		return nil, fmt.Errorf("TLS to %s failed, %w", host, err)
 	}
 
 	if err := c.Mail(from); err != nil {
-		return classify(err)
+		return nil, classify(err)
 	}
 
-	for _, r := range rcpts {
-
-		if err := c.Rcpt(r); err != nil {
-			return classify(err)
+	rejected := make(map[string]error)
+	accepted := 0
+	for _, recipient := range rcpts {
+		err := c.Rcpt(recipient)
+		if err == nil {
+			accepted++
+			continue
 		}
+		// A connection error or 421 means the current transaction cannot continue.
+		var reply *textproto.Error
+		if !errors.As(err, &reply) || reply.Code == 421 || reply.Code < 400 || reply.Code >= 600 {
+			return rejected, err
+		}
+		rejected[recipient] = classify(err)
+	}
+
+	if accepted == 0 {
+		_ = c.Quit()
+		return rejected, nil
 	}
 
 	w, err := c.Data()
 
 	if err != nil {
-		return classify(err)
+		return rejected, classify(err)
 	}
 
 	if _, err := w.Write(data); err != nil {
-		return err
+		return rejected, err
 	}
 
 	if err := w.Close(); err != nil {
-		return classify(err)
+		return rejected, classify(err)
 	}
 
-	return c.Quit()
+	// DATA was acknowledged; a failed QUIT must not trigger redelivery.
+	_ = c.Quit()
+	return rejected, nil
 }
 
 // classify marks 5xx replies as permanent so that they are not retried.
