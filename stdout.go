@@ -11,11 +11,7 @@ import (
 func init() {
 
 	ctx := context.Background()
-	err := RegisterSender(ctx, "stdout", NewStdoutSender)
-
-	if err != nil {
-		panic(err)
-	}
+	MustRegisterSender(ctx, "stdout", NewStdoutSender)
 }
 
 // NullSender implements the `gomail.Sender` inferface for delivery messages to STDOUT.
