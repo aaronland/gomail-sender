@@ -13,14 +13,14 @@ type SenderInitializationFunc = roster.Factory[gomail.Sender]
 
 func MustRegisterSender(ctx context.Context, scheme string, fn SenderInitializationFunc) {
 
-	err := RegisterWriter(ctx, scheme, fn)
+	err := RegisterSender(ctx, scheme, fn)
 
 	if err != nil {
 		panic(err)
 	}
 }
 
-func RegisterWriter(ctx context.Context, scheme string, fn SenderInitializationFunc) error {
+func RegisterSender(ctx context.Context, scheme string, fn SenderInitializationFunc) error {
 	return registry.Register(ctx, scheme, fn)
 }
 
